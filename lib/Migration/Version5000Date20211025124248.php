@@ -78,6 +78,7 @@ class Version5000Date20211025124248 extends SimpleMigrationStep {
 	 * @param array $options
 	 * @return null|ISchemaWrapper
 	 */
+	#[\Override]
 	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper {
 		/** @var ISchemaWrapper $schema */
 		$schema = $schemaClosure();
@@ -106,6 +107,7 @@ class Version5000Date20211025124248 extends SimpleMigrationStep {
 	 * @param Closure():IschemaWrapper $schemaClosure
 	 * @param array $options
 	 */
+	#[\Override]
 	public function postSchemaChange(IOutput $output, Closure $schemaClosure, array $options): void {
 		$prefixes = $this->fetchPrefixes();
 		foreach ($prefixes as $prefix) {

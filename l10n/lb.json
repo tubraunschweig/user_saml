@@ -1,0 +1,10 @@
+{ "translations": {
+    "Saved" : "Gespäichert",
+    "Cancel" : "Cancel",
+    "Edit" : "Änneren",
+    "General" : "Allgemeng",
+    "Metadata invalid" : "Falsch Metadata",
+    "Loading…" : "Et gëtt gelueden",
+    "Error" : "Fehler"
+},"pluralForm" :"nplurals=2; plural=(n != 1);"
+}

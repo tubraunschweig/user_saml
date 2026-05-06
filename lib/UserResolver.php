@@ -13,17 +13,15 @@ use OCP\IUser;
 use OCP\IUserManager;
 
 class UserResolver {
-	/** @var IUserManager */
-	private $userManager;
-
-	public function __construct(IUserManager $userManager) {
-		$this->userManager = $userManager;
+	public function __construct(
+		private IUserManager $userManager,
+	) {
 	}
 
 	/**
 	 * @throws NoUserFoundException
 	 */
-	public function findExistingUserId(string $rawUidCandidate, bool $force = false, bool $isActiveDirectory = false): ?string {
+	public function findExistingUserId(string $rawUidCandidate, bool $force = false, bool $isActiveDirectory = false): string {
 		if ($force) {
 			if ($isActiveDirectory) {
 				$this->ensureUser($this->formatGuid2ForFilterUser($rawUidCandidate));
@@ -60,7 +58,7 @@ class UserResolver {
 			 * login, …) this will not be fired. This occurs only if shares from
 			 * a users are supposed to be mounted who cannot be found. Throwing
 			 * an exception here would kill the experience for a valid, acting
-			 * user. Instead we write a log message.
+			 * user. Instead, we write a log message.
 			 */
 			\OCP\Log\logger()->info(
 				'Passed string does not resemble a valid GUID. Known UUID '
@@ -109,7 +107,7 @@ class UserResolver {
 	/**
 	 * @throws \InvalidArgumentException
 	 */
-	protected function sanitizeUserIdCandidate(string $rawUidCandidate): ?string {
+	protected function sanitizeUserIdCandidate(string $rawUidCandidate): string {
 		//FIXME: adjusted copy of LDAP's Access::sanitizeUsername(), should go to API
 		$sanitized = trim($rawUidCandidate);
 
@@ -119,15 +117,15 @@ class UserResolver {
 		// Remove accents
 		$sanitized = preg_replace('#&([A-Za-z])(?:acute|cedil|caron|circ|grave|orn|ring|slash|th|tilde|uml);#', '\1', $sanitized);
 		// Remove ligatures
-		$sanitized = preg_replace('#&([A-Za-z]{2})(?:lig);#', '\1', $sanitized);
+		$sanitized = preg_replace('#&([A-Za-z]{2})(?:lig);#', '\1', (string)$sanitized);
 		// Remove unknown leftover entities
-		$sanitized = preg_replace('#&[^;]+;#', '', $sanitized);
+		$sanitized = preg_replace('#&[^;]+;#', '', (string)$sanitized);
 
 		// Replacements
-		$sanitized = str_replace(' ', '_', $sanitized);
+		$sanitized = str_replace(' ', '_', (string)$sanitized);
 
 		// Every remaining disallowed characters will be removed
-		$sanitized = preg_replace('/[^a-zA-Z0-9_.@-]/u', '', $sanitized);
+		$sanitized = (string)preg_replace('/[^a-zA-Z0-9_.@-]/u', '', $sanitized);
 
 		if ($sanitized === '') {
 			throw new \InvalidArgumentException('provided name template for username does not contain any allowed characters');

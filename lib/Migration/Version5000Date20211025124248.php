@@ -112,6 +112,7 @@ class Version5000Date20211025124248 extends SimpleMigrationStep {
 		$prefixes = $this->fetchPrefixes();
 		foreach ($prefixes as $prefix) {
 			$keyStart = $prefix === 1 ? '' : $prefix . '-';
+			/** @var list<string> $configKeys */
 			$configKeys = array_reduce(
 				self::IDP_CONFIG_KEYS,
 				function (array $carry, string $rawConfigKey) use ($keyStart): array {
@@ -225,7 +226,7 @@ class Version5000Date20211025124248 extends SimpleMigrationStep {
 		if ($prefixes === false) {
 			return [1]; // 1 is the default value for providerIds
 		}
-		return array_map('intval', explode(',', (string)$prefixes));
+		return array_map(intval(...), explode(',', (string)$prefixes));
 	}
 
 	protected function deletePrefixes(): void {

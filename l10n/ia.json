@@ -1,10 +1,13 @@
 { "translations": {
     "Saved" : "Salveguardate",
-    "Open documentation" : "Aperir documentation",
+    "Cancel" : "Cancel",
+    "Saving…" : "Salveguardante...",
+    "Edit" : "Modificar",
     "General" : "General",
     "Security settings" : "Configurationes de securitate",
-    "Metadata invalid" : "Metadatos non valide",
     "Metadata valid" : "Metadatos valide",
+    "Metadata invalid" : "Metadatos non valide",
+    "Loading…" : "Cargante...",
     "Error" : "Error"
 },"pluralForm" :"nplurals=2; plural=(n != 1);"
 }

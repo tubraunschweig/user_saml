@@ -10,7 +10,6 @@ namespace OCA\User_SAML\Command;
 use OC\Core\Command\Base;
 use OCA\User_SAML\UserBackend;
 use OCP\IUserManager;
-use Psr\Log\LoggerInterface;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -20,7 +19,6 @@ class UserAdd extends Base {
 	public function __construct(
 		protected IUserManager $userManager,
 		protected UserBackend $backend,
-		private LoggerInterface $logger,
 	) {
 		parent::__construct();
 	}
@@ -54,7 +52,7 @@ class UserAdd extends Base {
 
 		if ($this->userManager->userExists($uid)) {
 			$output->writeln('<error>The account "' . $uid . '" already exists.</error>');
-			return 1;
+			return self::FAILURE;
 		}
 
 		if (!$output->isQuiet()) {
@@ -65,7 +63,7 @@ class UserAdd extends Base {
 			$this->backend->createUserIfNotExists($uid);
 		} catch (\Exception $e) {
 			$output->writeln('<error>SAML create user ' . $e->getMessage() . '</error>');
-			return 1;
+			return self::FAILURE;
 		}
 
 		try {
@@ -73,18 +71,20 @@ class UserAdd extends Base {
 			$email = $input->getOption('email');
 			if (!empty($email)) {
 				$user = $this->userManager->get($uid);
-				$user->setSystemEMailAddress($email);
+				if ($user !== null) {
+					$user->setSystemEMailAddress($email);
+				}
 			}
 		} catch (\Exception $e) {
 			$output->writeln('<error>SAML create user Email and DisplayName ' . $e->getMessage() . '</error>');
-			return 1;
+			return self::FAILURE;
 		}
 
 		if (!$output->isQuiet()) {
 			$output->writeln('<info>SAML user "' . $uid . '" added.</info>');
 		}
 
-		return 0;
+		return self::SUCCESS;
 	}
 
 }

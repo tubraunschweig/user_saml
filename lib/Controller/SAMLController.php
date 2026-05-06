@@ -13,6 +13,7 @@ use Firebase\JWT\Key;
 use OC\Core\Controller\ClientFlowLoginController;
 use OC\Core\Controller\ClientFlowLoginV2Controller;
 use OC\Security\CSRF\CsrfTokenManager;
+use OCA\User_SAML\Attributes\OnlyUnauthenticatedUsers;
 use OCA\User_SAML\Exceptions\NoUserFoundException;
 use OCA\User_SAML\Exceptions\UserFilterViolationException;
 use OCA\User_SAML\Helper\TXmlHelper;
@@ -23,6 +24,11 @@ use OCA\User_SAML\UserData;
 use OCA\User_SAML\UserResolver;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
+use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
+use OCP\AppFramework\Http\Attribute\PublicPage;
+use OCP\AppFramework\Http\Attribute\UseSession;
+use OCP\AppFramework\Services\IAppConfig;
 use OCP\IConfig;
 use OCP\IL10N;
 use OCP\IRequest;
@@ -51,6 +57,7 @@ class SAMLController extends Controller {
 		private SAMLSettings $samlSettings,
 		private UserBackend $userBackend,
 		private IConfig $config,
+		private IAppConfig $appConfig,
 		private IURLGenerator $urlGenerator,
 		private LoggerInterface $logger,
 		private IL10N $l,
@@ -71,7 +78,7 @@ class SAMLController extends Controller {
 		$auth = $this->userData->getAttributes();
 
 		if (!$this->userData->hasUidMappingAttribute()) {
-			throw new NoUserFoundException('IDP parameter for the UID not found. Possible parameters are: ' . json_encode(array_keys($auth)));
+			throw new NoUserFoundException('IDP parameter for the UID not found. Possible parameters are: ' . json_encode(array_keys($auth), JSON_THROW_ON_ERROR));
 		}
 
 		$this->assertGroupMemberships();
@@ -128,13 +135,12 @@ class SAMLController extends Controller {
 		}
 		$uid = $this->userData->getOriginalUid();
 		$uid = $this->userData->testEncodedObjectGUID($uid);
-		if (!$userExists && !$autoProvisioningAllowed) {
+		if (!$autoProvisioningAllowed) {
 			throw new NoUserFoundException('Auto provisioning not allowed and user ' . $uid . ' does not exist');
-		} elseif (!$userExists && $autoProvisioningAllowed) {
-			$this->userBackend->createUserIfNotExists($uid, $auth);
-			$this->userBackend->updateAttributes($uid);
-			return;
 		}
+
+		$this->userBackend->createUserIfNotExists($uid, $auth);
+		$this->userBackend->updateAttributes($uid);
 	}
 
 	private function migrateSharesIfPossible($user){
@@ -161,40 +167,39 @@ class SAMLController extends Controller {
 		$settings = $this->samlSettings->get($this->session->get('user_saml.Idp') ?? 1);
 
 		$rejectGroupsString = $settings['saml-user-filter-reject_groups'] ?? '';
-		$rejectGroups = array_map('trim', explode(',', $rejectGroupsString));
+		$rejectGroups = array_map(trim(...), explode(',', $rejectGroupsString));
 
 		if (!empty(array_intersect($groups, $rejectGroups))) {
 			throw new UserFilterViolationException('User is member of a rejection group.');
 		}
 
 		$requireGroupsString = trim($settings['saml-user-filter-require_groups'] ?? '');
-		$requireGroups = array_map('trim', explode(',', $requireGroupsString));
+		$requireGroups = array_map(trim(...), explode(',', $requireGroupsString));
 		if (!empty($requireGroupsString) && empty(array_intersect($groups, $requireGroups))) {
 			throw new UserFilterViolationException('User is not member of a required group.');
 		}
 	}
 
 	/**
-	 * @PublicPage
-	 * @UseSession
-	 * @OnlyUnauthenticatedUsers
-	 * @NoCSRFRequired
-	 *
 	 * @throws Exception
 	 */
+	#[PublicPage]
+	#[UseSession]
+	#[NoCSRFRequired]
+	#[OnlyUnauthenticatedUsers]
 	public function login(int $idp = 1): Http\RedirectResponse|Http\TemplateResponse {
 		$originalUrl = (string)$this->request->getParam('originalUrl', '');
 		if (!$this->trustedDomainHelper->isTrustedUrl($originalUrl)) {
 			$originalUrl = '';
 		}
 
-		$type = $this->config->getAppValue($this->appName, 'type');
+		$type = $this->appConfig->getAppValueString('type');
 		switch ($type) {
 			case 'saml':
 				$settings = $this->samlSettings->getOneLoginSettingsArray($idp);
 				$auth = new Auth($settings);
 				$passthroughParamsString = trim($settings['idp']['passthroughParameters'] ?? '') ;
-				$passthroughParams = array_map('trim', explode(',', $passthroughParamsString));
+				$passthroughParams = array_map(trim(...), explode(',', $passthroughParamsString));
 
 				$passthroughValues = [];
 				foreach ($passthroughParams as $passthroughParam) {
@@ -212,6 +217,9 @@ class SAMLController extends Controller {
 
 				if ($isSAMLRequestUsingPost) {
 					$query = parse_url($ssoUrl, PHP_URL_QUERY);
+					if ($query === null || $query === false) {
+						throw new \RuntimeException('Unable to parse query string from ' . $ssoUrl);
+					}
 					parse_str($query, $params);
 
 					$samlRequest = $params['SAMLRequest'];
@@ -254,7 +262,7 @@ class SAMLController extends Controller {
 					'OriginalUrl' => $originalUrl,
 					'Idp' => $idp,
 					'flow' => $flowData,
-				]);
+				], JSON_THROW_ON_ERROR);
 
 				// Encrypt it
 				$data = $this->crypto->encrypt($data);
@@ -311,10 +319,10 @@ class SAMLController extends Controller {
 	}
 
 	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
 	 * @throws Error
 	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
 	public function getMetadata(int $idp = 1): Http\DataDownloadResponse {
 		$settings = new Settings($this->samlSettings->getOneLoginSettingsArray($idp));
 		$metadata = $settings->getSPMetadata();
@@ -330,16 +338,14 @@ class SAMLController extends Controller {
 	}
 
 	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 * @UseSession
-	 * @OnlyUnauthenticatedUsers
 	 * @NoSameSiteCookieRequired
-	 *
-	 * @return Http\RedirectResponse
 	 * @throws Error
 	 * @throws ValidationError
 	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[UseSession]
+	#[OnlyUnauthenticatedUsers]
 	public function assertionConsumerService(): Http\RedirectResponse {
 		// Fetch and decrypt the cookie
 		$cookie = $this->request->getCookie('saml_data');
@@ -384,16 +390,9 @@ class SAMLController extends Controller {
 			$auth->processResponse($AuthNRequestID);
 		});
 
-		$this->logger->debug('Attributes send by the IDP: ' . json_encode($auth->getAttributes()));
+		$this->logger->debug('Attributes send by the IDP: ' . json_encode($auth->getAttributes(), JSON_THROW_ON_ERROR));
 
-		$errors = $auth->getErrors();
-
-		if (!empty($errors)) {
-			foreach ($errors as $error) {
-				$this->logger->error($error, ['app' => $this->appName]);
-			}
-			$this->logger->error($auth->getLastErrorReason(), ['app' => $this->appName]);
-		}
+		$this->handleAuthErrors($auth);
 
 		if (!$auth->isAuthenticated()) {
 			$this->logger->info('Auth failed', ['app' => $this->appName]);
@@ -466,23 +465,23 @@ class SAMLController extends Controller {
 	}
 
 	/**
-	 * @PublicPage
-	 * @NoAdminRequired
-	 * @NoCSRFRequired
-	 * @UseSession
 	 * @throws Error
 	 */
+	#[PublicPage]
+	#[NoAdminRequired]
+	#[UseSession]
+	#[NoCSRFRequired]
 	public function singleLogoutService(): Http\RedirectResponse {
 		$isFromGS = ($this->config->getSystemValueBool('gs.enabled', false)
 					 && $this->config->getSystemValueString('gss.mode', '') === 'master');
 
 		// Some IDPs send the SLO request via POST, but OneLogin php-saml only handles GET.
 		// To hack around this issue we copy the request from _POST to _GET.
-		if (!empty($_POST['SAMLRequest'])) {
+		if (isset($_POST['SAMLRequest']) && $_POST['SAMLRequest'] !== '') {
 			$_GET['SAMLRequest'] = $_POST['SAMLRequest'];
 		}
 
-		$isFromIDP = !$isFromGS && !empty($_GET['SAMLRequest']);
+		$isFromIDP = !$isFromGS && isset($_GET['SAMLRequest']) && $_GET['SAMLRequest'] !== '';
 		$idp = null;
 		if ($isFromIDP) {
 			// requests comes from the IDP so let it manage the logout
@@ -499,6 +498,7 @@ class SAMLController extends Controller {
 				$idp = $decoded['idp'] ?? null;
 				$pass = true;
 			} catch (Exception) {
+				$pass = false;
 			}
 		} else {
 			// standard request : need read CRSF check
@@ -516,7 +516,7 @@ class SAMLController extends Controller {
 						foreach ($errors as $error) {
 							$this->logger->error($error, ['app' => $this->appName]);
 						}
-						$this->logger->error($auth->getLastErrorReason(), ['app' => $this->appName]);
+						$this->logger->error($auth->getLastErrorReason() ?? 'No error reason provided', ['app' => $this->appName]);
 					}
 				} else {
 					$this->logger->error('Error while handling SLO request: missing session data, and request is not satisfied by any configuration');
@@ -532,11 +532,12 @@ class SAMLController extends Controller {
 				try {
 					$targetUrl = $auth->logout(null, [], $nameId, $sessionIndex, $stay, $nameIdFormat, $nameIdNameQualifier, $nameIdSPNameQualifier);
 				} catch (Error $e) {
+					$targetUrl = null;
 					$this->logger->warning($e->getMessage(), ['exception' => $e, 'app' => $this->appName]);
 					$this->userSession->logout();
 				}
 			}
-			if (!empty($targetUrl) && !$auth->getLastErrorReason()) {
+			if ($targetUrl !== '' && $targetUrl !== null && $auth && $auth->getLastErrorReason() === null) {
 				$this->userSession->logout();
 			}
 		}
@@ -548,7 +549,7 @@ class SAMLController extends Controller {
 	}
 
 	/**
-	 * @returns [?string, ?Auth]
+	 * @return array{0: ?string, 1: ?Auth}
 	 */
 	private function tryProcessSLOResponse(?int $idp): array {
 		$idps = ($idp !== null) ? [$idp] : array_keys($this->samlSettings->getListOfIdps());
@@ -565,6 +566,8 @@ class SAMLController extends Controller {
 				));
 				if ($auth->getLastErrorReason() === null) {
 					return [$targetUrl, $auth];
+				} else {
+					$this->handleAuthErrors($auth);
 				}
 			} catch (Error) {
 				continue;
@@ -573,29 +576,23 @@ class SAMLController extends Controller {
 		return [null, null];
 	}
 
-	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 * @OnlyUnauthenticatedUsers
-	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[OnlyUnauthenticatedUsers]
 	public function notProvisioned(): Http\TemplateResponse {
 		return new Http\TemplateResponse($this->appName, 'notProvisioned', [], 'guest');
 	}
 
-	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 * @OnlyUnauthenticatedUsers
-	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[OnlyUnauthenticatedUsers]
 	public function notPermitted(): Http\TemplateResponse {
 		return new Http\TemplateResponse($this->appName, 'notPermitted', [], 'guest');
 	}
 
-	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 * @OnlyUnauthenticatedUsers
-	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[OnlyUnauthenticatedUsers]
 	public function genericError(string $message): Http\TemplateResponse {
 		if (empty($message)) {
 			$message = $this->l->t('Unknown error, please check the log file for more details.');
@@ -603,18 +600,16 @@ class SAMLController extends Controller {
 		return new Http\TemplateResponse($this->appName, 'error', ['message' => $message], 'guest');
 	}
 
-	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 * @OnlyUnauthenticatedUsers
-	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
+	#[OnlyUnauthenticatedUsers]
 	public function selectUserBackEnd(string $redirectUrl = ''): Http\TemplateResponse {
 		$attributes = ['loginUrls' => []];
 
 		if ($this->samlSettings->allowMultipleUserBackEnds()) {
 			$displayName = $this->l->t('Guest');
 
-			$customDisplayName = $this->config->getAppValue('user_saml', 'directLoginName', '');
+			$customDisplayName = $this->appConfig->getAppValueString('directLoginName');
 			if ($customDisplayName !== '') {
 				$displayName = $customDisplayName;
 			}
@@ -626,9 +621,7 @@ class SAMLController extends Controller {
 		}
 
 		$attributes['loginUrls']['ssoLogin'] = $this->getIdps($redirectUrl);
-
 		$attributes['useCombobox'] = count($attributes['loginUrls']['ssoLogin']) > 4;
-
 
 		return new Http\TemplateResponse($this->appName, 'selectUserBackEnd', $attributes, 'guest');
 	}
@@ -679,10 +672,10 @@ class SAMLController extends Controller {
 	}
 
 	/**
-	 * return the display name of the SSO identity provider
+	 * Return the display name of the SSO identity provider.
 	 */
 	protected function getSSODisplayName(?string $displayName): string {
-		if (empty($displayName)) {
+		if ($displayName === null || $displayName === '') {
 			$displayName = $this->l->t('SSO & SAML log in');
 		}
 
@@ -693,19 +686,42 @@ class SAMLController extends Controller {
 	 * get Nextcloud login URL
 	 */
 	private function getDirectLoginUrl(string $redirectUrl): string {
-		$directUrl = $this->urlGenerator->linkToRouteAbsolute('core.login.tryLogin', [
+		return $this->urlGenerator->linkToRouteAbsolute('core.login.tryLogin', [
 			'direct' => '1',
 			'redirect_url' => $redirectUrl,
 		]);
-		return $directUrl;
 	}
 
-	/**
-	 * @PublicPage
-	 * @NoCSRFRequired
-	 */
+	#[PublicPage]
+	#[NoCSRFRequired]
 	public function base(): Http\TemplateResponse {
 		$message = $this->l->t('This page should not be visited directly.');
 		return new Http\TemplateResponse($this->appName, 'error', ['message' => $message], 'guest');
+	}
+
+	private function handleAuthErrors(Auth $auth): void {
+		$errors = $auth->getErrors();
+		$lastReason = $auth->getLastErrorReason();
+
+		if ($errors === []) {
+			return;
+		}
+
+		if ($lastReason === null) {
+			$this->logger->error('SAML errored with no error message: ' . $errors[0] . '.');
+			return;
+		}
+
+		// Only the last error has a corresponding exception and reason
+		$this->logger->error('SAML errored with: ' . $lastReason . ' (code: ' . $errors[count($errors) - 1] . ').', [
+			'exception' => $auth->getLastErrorException(),
+		]);
+
+		if (count($errors) > 1) {
+			// iterate from second last to first one
+			for ($i = count($errors) - 2; $i >= 0; $i--) {
+				$this->logger->error('Additional SAML error code: ' . $errors[$i]);
+			}
+		}
 	}
 }

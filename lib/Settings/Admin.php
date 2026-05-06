@@ -122,6 +122,13 @@ class Admin implements IDelegatedSettings {
 			'uid_regex_allow' => [
 				'text' => 'allow filter uid (regex)',
 				'type' => 'line',
+			],
+			'localUserFilePath' => [
+				'text' => 'Local User File Path',
+				'type' => 'line',
+				'global' => true,
+				'value' => $this->appConfig->getAppValue('general-localUserFilePath'),
+				'provider_type' => '',
 			]
 		];
 
@@ -176,15 +183,6 @@ class Admin implements IDelegatedSettings {
 				'type' => 'line',
 				'required' => false,
 			],
-		];
-
-		$localUserFilePath = [
-			'localUserFilePath' => [
-				'text' => $this->l10n->t('Local User File Path'),
-				'placeholder' => $this->l10n->t('e.g. /var/www/html/localUsers.json'),
-				'type' => 'line',
-				'required' => false,
-			]
 		];
 
 		$nameIdFormats = [
@@ -246,7 +244,6 @@ class Admin implements IDelegatedSettings {
 		$this->initialState->provideInitialState('securityGeneral', $securityGeneral);
 		$this->initialState->provideInitialState('userFilterSettings', $userFilterSettings);
 		$this->initialState->provideInitialState('globalConfig', $globalConfig);
-		$this->initialState->provideInitialState('localUserFilePath', $localUserFilePath);
 
 		// Only used in unit tests
 		$params = [
@@ -287,6 +284,7 @@ class Admin implements IDelegatedSettings {
 				'type',
 				'general-require_provisioned_account',
 				'general-allow_multiple_user_back_ends',
+				'general-localUserFilePath',
 				'directLoginName',
 			],
 		];

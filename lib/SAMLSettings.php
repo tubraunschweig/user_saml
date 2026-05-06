@@ -87,7 +87,7 @@ class SAMLSettings {
 		private readonly IAppConfig $appConfig,
 		private readonly ISession $session,
 		private readonly ConfigurationsMapper $mapper,
-		private readonly ICacheFactory $cacheFactory,
+		private ICacheFactory $cacheFactory,
 		public LocalUsers $LocalUsers,
 	) {
 		$this->cache = $cacheFactory->createDistributed('user_saml');

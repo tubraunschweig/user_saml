@@ -209,7 +209,6 @@ class SAMLController extends Controller {
 					}
 				}
 
-
 				$returnUrl = $originalUrl ?: $this->urlGenerator->linkToRouteAbsolute('user_saml.SAML.login');
 				$ssoUrl = $auth->login($returnUrl, $passthroughValues, false, false, true);
 				$settings = $this->samlSettings->get($idp);
@@ -432,8 +431,8 @@ class SAMLController extends Controller {
 			if ($firstLogin) {
 				$this->userBackend->initializeHomeDir($user->getUID());
 			}
-		} catch (NoUserFoundException) {
-			throw new \InvalidArgumentException('User "' . $this->userBackend->getCurrentUserId() . '" is not valid');
+		} catch (NoUserFoundException $e) {
+			throw new \InvalidArgumentException('User "' . $this->userBackend->getCurrentUserId() . '" is not valid.', previous: $e);
 		} catch (Exception $e) {
 			$this->logger->critical($e->getMessage(), ['exception' => $e, 'app' => $this->appName]);
 			$response = new Http\RedirectResponse($this->urlGenerator->linkToRouteAbsolute('user_saml.SAML.notProvisioned'));
@@ -493,10 +492,15 @@ class SAMLController extends Controller {
 
 			try {
 				$key = $this->config->getSystemValueString('gss.jwt.key', '');
-				$decoded = (array)JWT::decode($jwt, new Key($key, 'HS256'));
+				if ($key === '') {
+					$this->logger->error('gss.jwt.key is not configured; refusing GlobalScale SLO request', ['app' => $this->appName]);
+					$pass = false;
+				} else {
+					$decoded = (array)JWT::decode($jwt, new Key($key, 'HS256'));
 
-				$idp = $decoded['idp'] ?? null;
-				$pass = true;
+					$idp = $decoded['idp'] ?? null;
+					$pass = true;
+				}
 			} catch (Exception) {
 				$pass = false;
 			}
@@ -593,10 +597,13 @@ class SAMLController extends Controller {
 	#[PublicPage]
 	#[NoCSRFRequired]
 	#[OnlyUnauthenticatedUsers]
-	public function genericError(string $message): Http\TemplateResponse {
-		if (empty($message)) {
-			$message = $this->l->t('Unknown error, please check the log file for more details.');
-		}
+	public function genericError(string $reason): Http\TemplateResponse {
+		$allowedMessages = [
+			'userDisabled' => $this->l->t('This user account is disabled, please contact your administrator.'),
+			'authFailed' => $this->l->t('Authentication failed.'),
+		];
+
+		$message = $allowedMessages[$reason] ?? $this->l->t('Unknown error, please check the log file for more details.');
 		return new Http\TemplateResponse($this->appName, 'error', ['message' => $message], 'guest');
 	}
 
@@ -712,8 +719,15 @@ class SAMLController extends Controller {
 			return;
 		}
 
+		$hintMap = [
+			ValidationError::INVALID_SIGNATURE => 'Check if the IDP x509 certificate is correctly set and you are using the signing/token-signing certificate of the provider.',
+		];
+
+		$code = end($errors);
+		$hint = isset($hintMap[$code]) ? ' Hint: ' . $hintMap[$code] : '';
+
 		// Only the last error has a corresponding exception and reason
-		$this->logger->error('SAML errored with: ' . $lastReason . ' (code: ' . $errors[count($errors) - 1] . ').', [
+		$this->logger->error('SAML errored with: ' . $lastReason . ' (code: ' . $code . ').' . $hint, [
 			'exception' => $auth->getLastErrorException(),
 		]);
 

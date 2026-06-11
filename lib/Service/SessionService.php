@@ -5,6 +5,7 @@ declare(strict_types=1);
  * SPDX-FileCopyrightText: 2025 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+
 namespace OCA\User_SAML\Service;
 
 use OCA\User_SAML\Db\SessionData;
@@ -87,7 +88,13 @@ class SessionService {
 		$sessionData->setTokenId($this->tokenProvider->getToken($this->session->getId())->getId());
 		$sessionData->setData($sessionDataModel);
 
-		$this->sessionDataMapper->insert($sessionData);
+		try {
+			$this->sessionDataMapper->insert($sessionData);
+		} catch (Exception $exception) {
+			if ($exception->getReason() === Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+				$this->sessionDataMapper->update($sessionData);
+			}
+		}
 	}
 
 	protected function storeSessionDataInSession(SessionData $sessionData): void {

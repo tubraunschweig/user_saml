@@ -8,12 +8,15 @@
 namespace OCA\User_SAML;
 
 use OCP\DB\Exception;
+use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\Group\Backend\ABackend;
 use OCP\Group\Backend\IAddToGroupBackend;
+use OCP\Group\Backend\IBatchMethodsBackend;
 use OCP\Group\Backend\ICountUsersBackend;
-use OCP\Group\Backend\ICreateGroupBackend;
+use OCP\Group\Backend\ICreateNamedGroupBackend;
 use OCP\Group\Backend\IDeleteGroupBackend;
 use OCP\Group\Backend\IGetDisplayNameBackend;
+use OCP\Group\Backend\IGroupDetailsBackend;
 use OCP\Group\Backend\INamedBackend;
 use OCP\Group\Backend\IRemoveFromGroupBackend;
 use OCP\Group\Backend\ISetDisplayNameBackend;
@@ -21,10 +24,9 @@ use OCP\IDBConnection;
 use PDO;
 use Psr\Log\LoggerInterface;
 
-class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBackend, ICreateGroupBackend, IDeleteGroupBackend, IGetDisplayNameBackend, IRemoveFromGroupBackend, ISetDisplayNameBackend, INamedBackend {
-
-	/** @var array */
-	private $groupCache = [];
+class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBackend, ICreateNamedGroupBackend, IDeleteGroupBackend, IGetDisplayNameBackend, IRemoveFromGroupBackend, ISetDisplayNameBackend, INamedBackend, IBatchMethodsBackend, IGroupDetailsBackend {
+	/** @var array<string, string|null> */
+	private array $groupCache = [];
 
 	public const TABLE_GROUPS = 'user_saml_groups';
 	public const TABLE_MEMBERS = 'user_saml_group_members';
@@ -133,6 +135,39 @@ class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBa
 		return false;
 	}
 
+	#[\Override]
+	public function groupsExists(array $gids): array {
+		$notFoundGids = [];
+		$existingGroups = [];
+
+		// In case the data is already locally accessible, not need to do SQL query
+		// or do a SQL query but with a smaller in clause
+		foreach ($gids as $gid) {
+			if (isset($this->groupCache[$gid])) {
+				$existingGroups[] = $gid;
+			} else {
+				$notFoundGids[] = $gid;
+			}
+		}
+
+		foreach (array_chunk($notFoundGids, 1000) as $chunk) {
+			$query = $this->dbc->getQueryBuilder();
+			$query->select('gid', 'displayname')
+				->from(self::TABLE_GROUPS)
+				->where($query->expr()->in('gid', $query->createNamedParameter($chunk, IQueryBuilder::PARAM_STR_ARRAY)));
+
+			$result = $query->executeQuery();
+			while ($row = $result->fetch()) {
+				$gid = (string)$row['gid'];
+				$existingGroups[] = $gid;
+				$this->groupCache[$gid] = (string)$row['displayname'];
+			}
+			$result->closeCursor();
+		}
+
+		return $existingGroups;
+	}
+
 	public function groupExistsWithDifferentGid(string $samlGid): ?string {
 		$qb = $this->dbc->getQueryBuilder();
 		$cursor = $qb->select('gid')
@@ -163,31 +198,7 @@ class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBa
 			->where($query->expr()->eq('m.gid', $query->createNamedParameter($gid)))
 			->orderBy('m.uid', 'ASC');
 
-		if ($search !== '') {
-			$query->leftJoin('m', 'accounts_data', 'dn',
-				$query->expr()->andX(
-					$query->expr()->eq('dn.uid', 'm.uid'),
-					$query->expr()->eq('dn.name', $query->createNamedParameter('displayname'))
-				)
-			);
-			$query->leftJoin('m', 'accounts_data', 'em',
-				$query->expr()->andX(
-					$query->expr()->eq('em.uid', 'm.uid'),
-					$query->expr()->eq('em.name', $query->createNamedParameter('email'))
-				)
-			);
-
-			$searchParam1 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$searchParam2 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$searchParam3 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$query->andWhere(
-				$query->expr()->orX(
-					$query->expr()->ilike('m.uid', $searchParam1),
-					$query->expr()->ilike('dn.value', $searchParam2),
-					$query->expr()->ilike('em.value', $searchParam3)
-				)
-			);
-		}
+		$this->setupSearchQuery($search, $query);
 
 		if ($limit !== -1) {
 			$query->setMaxResults($limit);
@@ -206,33 +217,42 @@ class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBa
 		return $users;
 	}
 
+	/**
+	 * Compute group ID from display name (GIDs are limited to 64 characters in database)
+	 */
+	private function computeGid(string $displayName): string {
+		return mb_strlen($displayName) > 64
+			? hash('sha256', $displayName)
+			: $displayName;
+	}
+
 	#[\Override]
-	public function createGroup(string $gid, ?string $samlGid = null): bool {
+	public function createGroup(string $name, ?string $samlGid = null): ?string {
+		$gid = $this->computeGid($name);
+
 		try {
 			// Add group
 			$builder = $this->dbc->getQueryBuilder();
-			$samlGid ??= $gid;
-			$result = $builder->insert(self::TABLE_GROUPS)
+			$samlGid ??= $name;
+			$builder->insert(self::TABLE_GROUPS)
 				->setValue('gid', $builder->createNamedParameter($gid))
 				->setValue('displayname', $builder->createNamedParameter($samlGid))
 				->setValue('saml_gid', $builder->createNamedParameter($samlGid))
 				->executeStatement();
 		} catch (Exception $e) {
-			if ($e->getReason() === Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-				$result = 0;
-			} else {
+			if ($e->getReason() !== Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
 				$this->logger->warning('Failed to create group: ' . $e->getMessage(), [
 					'app' => 'user_saml',
 					'exception' => $e,
 				]);
-				$result = -1;
+				return null;
 			}
 		}
 
 		// Add to cache
 		$this->groupCache[$gid] = $samlGid;
 
-		return $result === 1;
+		return $gid;
 	}
 
 	/**
@@ -272,31 +292,7 @@ class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBa
 			->from(self::TABLE_MEMBERS, 'm')
 			->where($query->expr()->eq('m.gid', $query->createNamedParameter($gid)));
 
-		if ($search !== '') {
-			$query->leftJoin('m', 'accounts_data', 'dn',
-				$query->expr()->andX(
-					$query->expr()->eq('dn.uid', 'm.uid'),
-					$query->expr()->eq('dn.name', $query->createNamedParameter('displayname'))
-				)
-			);
-			$query->leftJoin('m', 'accounts_data', 'em',
-				$query->expr()->andX(
-					$query->expr()->eq('em.uid', 'm.uid'),
-					$query->expr()->eq('em.name', $query->createNamedParameter('email'))
-				)
-			);
-
-			$searchParam1 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$searchParam2 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$searchParam3 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
-			$query->andWhere(
-				$query->expr()->orX(
-					$query->expr()->ilike('m.uid', $searchParam1),
-					$query->expr()->ilike('dn.value', $searchParam2),
-					$query->expr()->ilike('em.value', $searchParam3)
-				)
-			);
-		}
+		$this->setupSearchQuery($search, $query);
 
 		$result = $query->executeQuery();
 		$count = $result->fetchOne();
@@ -374,5 +370,73 @@ class GroupBackend extends ABackend implements IAddToGroupBackend, ICountUsersBa
 		}
 
 		return $isUpdated;
+	}
+
+	#[\Override]
+	public function getGroupDetails(string $gid): array {
+		if (!$this->groupExists($gid)) {
+			return [];
+		}
+
+		return ['displayName' => $this->groupCache[$gid] ?? $gid];
+	}
+
+	#[\Override]
+	public function getGroupsDetails(array $gids): array {
+		$notFoundGids = [];
+		$details = [];
+
+		// Try to skip groups already in local cache
+		foreach ($gids as $gid) {
+			if (isset($this->groupCache[$gid])) {
+				$details[$gid] = ['displayName' => $this->groupCache[$gid] ?? $gid];
+			} else {
+				$notFoundGids[] = $gid;
+			}
+		}
+
+		foreach (array_chunk($notFoundGids, 1000) as $chunk) {
+			$query = $this->dbc->getQueryBuilder();
+			$query->select('gid', 'displayname')
+				->from(self::TABLE_GROUPS)
+				->where($query->expr()->in('gid', $query->createNamedParameter($chunk, IQueryBuilder::PARAM_STR_ARRAY)));
+
+			$result = $query->executeQuery();
+			while ($row = $result->fetch()) {
+				$details[(string)$row['gid']] = ['displayName' => (string)$row['displayname']];
+				$this->groupCache[(string)$row['gid']] = (string)$row['displayname'];
+			}
+			$result->closeCursor();
+		}
+
+		return $details;
+	}
+
+	public function setupSearchQuery(string $search, IQueryBuilder $query): void {
+		if ($search !== '') {
+			$query->leftJoin('m', 'accounts_data', 'dn',
+				$query->expr()->andX(
+					$query->expr()->eq('dn.uid', 'm.uid'),
+					$query->expr()->eq('dn.name', $query->createNamedParameter('displayname'))
+				)
+			);
+			$query->leftJoin('m', 'accounts_data', 'em',
+				$query->expr()->andX(
+					$query->expr()->eq('em.uid', 'm.uid'),
+					$query->expr()->eq('em.name', $query->createNamedParameter('email'))
+				)
+			);
+
+			$searchParam1 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
+			$searchParam2 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
+			$searchParam3 = $query->createNamedParameter('%' . $this->dbc->escapeLikeParameter($search) . '%');
+			$query->andWhere(
+				$query->expr()->orX(
+					$query->expr()->ilike('m.uid', $searchParam1),
+					$query->expr()->ilike('dn.value', $searchParam2),
+					$query->expr()->ilike('em.value', $searchParam3)
+				)
+			);
+		}
 	}
 }

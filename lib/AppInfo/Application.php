@@ -14,6 +14,7 @@ use OC\User\DisabledUserException;
 use OC\User\LoginException;
 use OC_User;
 use OCA\DAV\Events\SabrePluginAddEvent;
+use OCA\User_SAML\AlternativeLogin\AlternativeLoginProvider;
 use OCA\User_SAML\DavPlugin;
 use OCA\User_SAML\GroupBackend;
 use OCA\User_SAML\Listener\CookieLoginEventListener;
@@ -68,6 +69,14 @@ class Application extends App implements IBootstrap {
 			$c->get(SAMLSettings::class),
 			$c->get(SessionService::class),
 		));
+
+		if (method_exists($context, 'registerAlternativeLoginProvider')) {
+			/**
+			 * @psalm-suppress UndefinedInterfaceMethod
+			 * @psalm-suppress MissingDependency
+			 */
+			$context->registerAlternativeLoginProvider(AlternativeLoginProvider::class);
+		}
 	}
 
 	#[\Override]
@@ -212,17 +221,19 @@ class Application extends App implements IBootstrap {
 						$originalUrl = $urlGenerator->getAbsoluteURL($params['redirect_url']);
 					}
 
-					$csrfToken = $csrfTokenManager->getToken();
-					$targetUrl = $urlGenerator->linkToRouteAbsolute(
-						'user_saml.SAML.login',
-						[
-							'requesttoken' => $csrfToken->getEncryptedValue(),
-							'originalUrl' => $originalUrl,
-							'idp' => array_keys($configuredIdps)[0] ?? '',
-						]
-					);
-					header('Location: ' . $targetUrl);
-					exit();
+					if (!$appConfig->getAppValueBool('general-nextcloud_login_form')) {
+						$csrfToken = $csrfTokenManager->getToken();
+						$targetUrl = $urlGenerator->linkToRouteAbsolute(
+							'user_saml.SAML.login',
+							[
+								'requesttoken' => $csrfToken->getEncryptedValue(),
+								'originalUrl' => $originalUrl,
+								'idp' => array_keys($configuredIdps)[0] ?? '',
+							]
+						);
+						header('Location: ' . $targetUrl);
+						exit();
+					}
 				}
 			});
 		} catch (Throwable $e) {

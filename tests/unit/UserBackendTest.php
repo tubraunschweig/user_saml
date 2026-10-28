@@ -11,6 +11,7 @@ namespace OCA\User_SAML\Tests\Settings;
 
 use OC\Security\CSRF\CsrfToken;
 use OC\Security\CSRF\CsrfTokenManager;
+use OCA\User_SAML\Exceptions\UserFilterViolationException;
 use OCA\User_SAML\GroupManager;
 use OCA\User_SAML\Model\SessionData;
 use OCA\User_SAML\SAMLSettings;
@@ -30,6 +31,7 @@ use OCP\User\Backend\ISetDisplayNameBackend;
 use OCP\User\Events\UserChangedEvent;
 use OCP\UserInterface;
 use Override;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Log\LoggerInterface;
 use Test\TestCase;
@@ -233,7 +235,7 @@ class UserBackendTest extends TestCase {
 			->expects($this->once())
 			->method('handleIncomingGroups')
 			->with($user, []);
-		$this->userBackend->updateAttributes('ExistingUser', []);
+		$this->userBackend->updateAttributes('ExistingUser');
 	}
 
 	public function testUpdateAttributesWithoutValidUser(): void {
@@ -413,6 +415,9 @@ class UserBackendTest extends TestCase {
 
 		$this->SAMLSettings->method('getProviderId')->willReturn(1);
 		$this->SAMLSettings->method('get')->with(1)->willReturn([]);
+		$this->appConfig->method('getAppValueBool')
+			->with('general-nextcloud_login_form')
+			->willReturn(true);
 		$token->method('getEncryptedValue')->willReturn('token-value');
 		$tokenManager->method('getToken')->willReturn($token);
 		$this->urlGenerator
@@ -422,6 +427,21 @@ class UserBackendTest extends TestCase {
 			->willReturn('https://example.com/logout');
 
 		$this->assertSame('https://example.com/logout', $this->userBackend->getLogoutUrl());
+	}
+
+	public function testGetLogoutUrlWithoutSingleLogoutServiceAndLoginForm(): void {
+		$this->userBackend = $this->getRealUserBackend();
+
+		$this->SAMLSettings->method('getProviderId')->willReturn(1);
+		$this->SAMLSettings->method('get')->with(1)->willReturn([]);
+		$this->appConfig->method('getAppValueBool')
+			->with('general-nextcloud_login_form')
+			->willReturn(false);
+		$this->urlGenerator
+			->expects($this->never())
+			->method('linkToRouteAbsolute');
+
+		$this->assertSame('', $this->userBackend->getLogoutUrl());
 	}
 
 	public function testGetLogoutUrlWithSingleLogoutService(): void {
@@ -523,5 +543,86 @@ class UserBackendTest extends TestCase {
 			->willReturn(true);
 
 		$this->assertTrue($this->userBackend->setDisplayName('ExistingUser', 'New Name'));
+	}
+
+	public static function userFilterDataProvider(): array {
+		return [
+			[ // 0 - test rejection by membership
+				'Group C',
+				'Group A, Group B',
+				true,
+				'User is member of a rejection group.',
+			],
+			[ // 1 - test rejection by required membership
+				'Group D',
+				'Group B',
+				true,
+				'User is not member of a required group.',
+			],
+			[ // 2 - test satisfy all requirements
+				'Group D',
+				'Group A',
+				false,
+			],
+			[ // 3 - test no filtering
+				null,
+				null,
+				false,
+			],
+		];
+	}
+
+	#[DataProvider('userFilterDataProvider')]
+	public function testUserFilter(?string $rejectGroups, ?string $requireGroups, bool $isException, string $message = ''): void {
+		$this->userData->expects($this->any())
+			->method('getGroups')
+			->willReturn(['Group A', 'Group C']);
+
+		$this->session->expects($this->any())
+			->method('get')
+			->with('user_saml.Idp')
+			->willReturn(1);
+
+		$settings = [];
+		if ($rejectGroups !== null && $requireGroups !== null) {
+			$settings = [
+				'saml-user-filter-reject_groups' => $rejectGroups,
+				'saml-user-filter-require_groups' => $requireGroups,
+			];
+		}
+		$this->SAMLSettings->expects($this->any())
+			->method('get')
+			->with(1)
+			->willReturn($settings);
+
+		$this->appConfig->expects($this->any())
+			->method('getAppValueInt')
+			->with('general-require_provisioned_account')
+			->willReturn(0);
+
+		if ($isException) {
+			$this->expectException(UserFilterViolationException::class);
+			$this->expectExceptionMessage($message);
+		} else {
+			// Nothing to assert other than no exception being thrown
+			$this->assertTrue(true);
+		}
+
+		$this->getRealUserBackend()->assertGroupMemberships();
+	}
+
+	public function testUserFilterNotApplicable(): void {
+		$this->userData->expects($this->never())
+			->method('getGroups');
+
+		$this->session->expects($this->never())
+			->method('get');
+
+		$this->appConfig->expects($this->any())
+			->method('getAppValueInt')
+			->with('general-require_provisioned_account')
+			->willReturn(1);
+
+		$this->getRealUserBackend()->assertGroupMemberships();
 	}
 }

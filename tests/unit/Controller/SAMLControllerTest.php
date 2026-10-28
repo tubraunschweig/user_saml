@@ -10,7 +10,6 @@ namespace OCA\User_SAML\Tests\Controller;
 use Exception;
 use OCA\User_SAML\Controller\SAMLController;
 use OCA\User_SAML\Exceptions\NoUserFoundException;
-use OCA\User_SAML\Exceptions\UserFilterViolationException;
 use OCA\User_SAML\SAMLSettings;
 use OCA\User_SAML\Service\ProviderListingService;
 use OCA\User_SAML\Service\SessionService;
@@ -29,6 +28,7 @@ use OCP\IUser;
 use OCP\IUserSession;
 use OCP\Security\ICrypto;
 use OCP\Security\ITrustedDomainHelper;
+use OneLogin\Saml2\Utils;
 use Override;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -335,85 +335,6 @@ class SAMLControllerTest extends TestCase {
 		yield ['messageSend' => 'authFailed', 'messageExpected' => 'Authentication failed.'];
 	}
 
-	public static function userFilterDataProvider(): array {
-		return [
-			[ // 0 - test rejection by membership
-				'Group C',
-				'Group A, Group B',
-				true,
-				'User is member of a rejection group.',
-			],
-			[ // 1 - test rejection by required membership
-				'Group D',
-				'Group B',
-				true,
-				'User is not member of a required group.',
-			],
-			[ // 2 - test satisfy all requirements
-				'Group D',
-				'Group A',
-				false,
-			],
-			[ // 3 - test no filtering
-				null,
-				null,
-				false,
-			],
-		];
-	}
-
-	#[DataProvider('userFilterDataProvider')]
-	public function testUserFilter(?string $rejectGroups, ?string $requireGroups, bool $isException, string $message = ''): void {
-		$this->userData->expects($this->any())
-			->method('getGroups')
-			->willReturn(['Group A', 'Group C']);
-
-		$this->session->expects($this->any())
-			->method('get')
-			->with('user_saml.Idp')
-			->willReturn(1);
-
-		$settings = [];
-		if ($rejectGroups !== null && $requireGroups !== null) {
-			$settings = [
-				'saml-user-filter-reject_groups' => $rejectGroups,
-				'saml-user-filter-require_groups' => $requireGroups,
-			];
-		}
-		$this->samlSettings->expects($this->any())
-			->method('get')
-			->with(1)
-			->willReturn($settings);
-
-		$this->userBackend->expects($this->any())
-			->method('autoprovisionAllowed')
-			->willReturn(true);
-
-		if ($isException) {
-			$this->expectException(UserFilterViolationException::class);
-			$this->expectExceptionMessage($message);
-		} else {
-			// Nothing to assert other than no exception being thrown
-			$this->assertTrue(true);
-		}
-
-		$this->invokePrivate($this->samlController, 'assertGroupMemberships');
-	}
-
-	public function testUserFilterNotApplicable(): void {
-		$this->userData->expects($this->never())
-			->method('getGroups');
-
-		$this->session->expects($this->never())
-			->method('get');
-
-		$this->userBackend->expects($this->any())
-			->method('autoprovisionAllowed')
-			->willReturn(false);
-
-		$this->invokePrivate($this->samlController, 'assertGroupMemberships');
-	}
-
 	public function testLoginWithUnconfiguredIdpRedirectsToGenericError(): void {
 		$this->appConfig->expects($this->once())
 			->method('getAppValueString')
@@ -439,5 +360,104 @@ class SAMLControllerTest extends TestCase {
 
 		$this->assertInstanceOf(RedirectResponse::class, $result);
 		$this->assertEquals($errorUrl, $result->getRedirectURL());
+	}
+
+	public function testAssertionConsumerServiceSetsSamlBaseUrlPath(): void {
+		try {
+			Utils::setBaseURLPath('');
+
+			$this->urlGenerator
+				->expects($this->once())
+				->method('getWebroot')
+				->willReturn('/nextcloud');
+
+			$data = [
+				'AuthNRequestID' => 'request-id',
+				'Idp' => 1,
+				'OriginalUrl' => '',
+			];
+
+			$this->request
+				->expects($this->once())
+				->method('getCookie')
+				->with('saml_data')
+				->willReturn(base64_encode('encrypted-cookie'));
+
+			$this->crypto
+				->expects($this->once())
+				->method('decrypt')
+				->with('encrypted-cookie')
+				->willReturn(json_encode($data, JSON_THROW_ON_ERROR));
+
+			$this->samlSettings
+				->expects($this->once())
+				->method('getOneLoginSettingsArray')
+				->with(1)
+				->willReturn([]);
+
+			try {
+				$this->samlController->assertionConsumerService();
+			} catch (\Throwable) {
+				// Auth initialization is expected to fail with the minimal
+				// SAML configuration used by this test.
+			}
+
+			$this->assertSame('/nextcloud/', Utils::getBaseURLPath());
+		} finally {
+			Utils::setBaseURLPath('');
+		}
+	}
+	public function testAssertionConsumerServiceRejectsOversizedResponse(): void {
+		$this->appConfig
+			->method('getAppValueInt')
+			->with('max_saml_message_size', 1024 * 1024)
+			->willReturn(1024);
+
+		$this->request
+			->method('getCookie')
+			->with('saml_data')
+			->willReturn(base64_encode('encrypted-cookie'));
+		$this->crypto
+			->method('decrypt')
+			->willReturn(json_encode(['AuthNRequestID' => 'request-id', 'Idp' => 1], JSON_THROW_ON_ERROR));
+		$this->urlGenerator
+			->method('linkToRouteAbsolute')
+			->with('user_saml.SAML.notProvisioned')
+			->willReturn('https://example.com/notProvisioned');
+
+		$this->samlSettings
+			->expects($this->never())
+			->method('getOneLoginSettingsArray');
+
+		$_POST['SAMLResponse'] = base64_encode(str_repeat('<a>', 1000));
+		try {
+			$response = $this->samlController->assertionConsumerService();
+		} finally {
+			unset($_POST['SAMLResponse']);
+		}
+		$this->assertSame('https://example.com/notProvisioned', $response->getRedirectURL());
+	}
+
+	public function testSingleLogoutServiceRejectsDeflateBomb(): void {
+		$this->appConfig
+			->method('getAppValueInt')
+			->with('max_saml_message_size', 1024 * 1024)
+			->willReturn(1024 * 1024);
+		$this->urlGenerator
+			->method('getAbsoluteURL')
+			->with('/')
+			->willReturn('https://example.com/');
+
+		$this->samlSettings
+			->expects($this->never())
+			->method('getOneLoginSettingsArray');
+
+		$_GET['SAMLRequest'] = base64_encode((string)gzdeflate(str_repeat('<a>', 2 * 1024 * 1024), 9));
+		try {
+			$response = $this->samlController->singleLogoutService();
+		} finally {
+			unset($_GET['SAMLRequest']);
+		}
+		$this->assertSame('https://example.com/', $response->getRedirectURL());
 	}
 }

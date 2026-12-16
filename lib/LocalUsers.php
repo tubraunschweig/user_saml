@@ -38,30 +38,40 @@ class LocalUsers
 
 		$value = [];
 		$fileContent = '';
-		$path = $this->config->getAppValue('user_saml', 'general-localUserFilePath', null);
-		if ($path === null) {
+		$path = $this->config->getAppValue('user_saml', 'general-localUserFilePath', '');
+		if ($path === '') {
 			return [];
 		}
 
 		try {
-			$fileContent = file_get_contents($path);
+			$fileContent = @file_get_contents($path);
 		} catch (\Throwable $e) {
 			$this->logger->error('SAML LocalUsers - {e}', ['e' => $e]);
 			return [];
 		}
+		if ($fileContent === false) {
+			$this->logger->error('SAML LocalUsers - cannot read {path}', ['path' => $path]);
+			return [];
+		}
 
-		foreach (json_decode($fileContent, true) as $item) {
+		$items = json_decode($fileContent, true);
+		if (!is_array($items)) {
+			$this->logger->error('SAML LocalUsers - invalid JSON in {path}: {msg}', ['path' => $path, 'msg' => json_last_error_msg()]);
+			return [];
+		}
+
+		foreach ($items as $item) {
 			if (isset($item['U_ID']) && isset($item['MAIL']) && isset($item['NAME'])) {
 				$value[] = [
-					'ID' => $item['U_ID'],
-					'MAIL' => $item['MAIL'],
-					'NAME' => $item['NAME'],
-					'COMMON_MAIL' => $item['MAIL'],
+					'ID' => (string)$item['U_ID'],
+					'MAIL' => (string)$item['MAIL'],
+					'NAME' => (string)$item['NAME'],
+					'COMMON_MAIL' => (string)$item['MAIL'],
 				];
 			}
 		}
 
-		$this->cache->set('LocalUsers', base64_encode(json_encode($value)), 3600);
+		$this->cache->set('LocalUsers', base64_encode(json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE)), 3600);
 
 		return $value;
 	}

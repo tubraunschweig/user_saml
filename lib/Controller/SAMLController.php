@@ -94,28 +94,18 @@ class SAMLController extends Controller {
 		}
 
 		$uid = $this->userData->getOriginalUid();
-		$uid_regex_filter = $this->samlSettings->get($idp)['general-uid_regex_filter'];
+		$providerSettings = $this->samlSettings->get($idp);
 
-		if($uid_regex_filter){
-			if(@preg_match('/'.$uid_regex_filter.'/',$uid)) {
-				$this->logger->debug('uid_regex_filter ' . $uid);
-				throw new \Exception('You are not allowed to Login ' . $uid);
-			}
-			if(preg_last_error()){
-				$this->logger->error('uid_regex_filter throwing error: '. preg_last_error_msg());
-			}
+		$uid_regex_filter = (string)($providerSettings['general-uid_regex_filter'] ?? '');
+		if ($uid_regex_filter !== '' && $this->uidMatchesRegex('uid_regex_filter', $uid_regex_filter, $uid) !== false) {
+			$this->logger->debug('uid_regex_filter blocked ' . $uid);
+			throw new UserFilterViolationException('You are not allowed to Login ' . $uid);
 		}
 
-		$uid_regex_allow = $this->samlSettings->get($idp)['general-uid_regex_allow'];
-
-		if($uid_regex_allow){
-			if(!@preg_match('/'.$uid_regex_allow.'/',$uid)) {
-				$this->logger->debug('uid_regex_allow ' . $uid);
-				throw new \Exception('You are not allowed to Login ' . $uid);
-			}
-			if(preg_last_error()){
-				$this->logger->error('uid_regex_filter throwing error: '. preg_last_error_msg());
-			}
+		$uid_regex_allow = (string)($providerSettings['general-uid_regex_allow'] ?? '');
+		if ($uid_regex_allow !== '' && $this->uidMatchesRegex('uid_regex_allow', $uid_regex_allow, $uid) !== true) {
+			$this->logger->debug('uid_regex_allow did not allow ' . $uid);
+			throw new UserFilterViolationException('You are not allowed to Login ' . $uid);
 		}
 
 		$uid = $this->userData->getEffectiveUid();
@@ -150,6 +140,26 @@ class SAMLController extends Controller {
 			$this->auditLogger->userProvisioned($uid, $this->samlSettings->getProviderId(), 'login');
 		}
 		$this->userBackend->updateAttributes($uid);
+	}
+
+	/**
+	 * @return bool|null true/false for match/no match, null if the pattern is invalid
+	 *                   (callers treat null as "deny", so a broken pattern never lets users through)
+	 */
+	private function uidMatchesRegex(string $setting, string $pattern, string $uid): ?bool {
+		// escape unescaped delimiters so patterns like "^a/b" work
+		$regex = '/' . preg_replace('#(?<!\\\\)/#', '\\/', $pattern) . '/';
+		$result = @preg_match($regex, $uid);
+		if ($result === false) {
+			$this->logger->error('Invalid {setting} pattern "{pattern}": {error}', [
+				'app' => $this->appName,
+				'setting' => $setting,
+				'pattern' => $pattern,
+				'error' => error_get_last()['message'] ?? preg_last_error_msg(),
+			]);
+			return null;
+		}
+		return $result === 1;
 	}
 
 	private function migrateSharesIfPossible($user){
@@ -447,7 +457,7 @@ class SAMLController extends Controller {
 		try {
 			$this->migrateSharesIfPossible($user);
 		} catch (\Exception $e) {
-			$this->logger->logException($e, ['app' => $this->appName]);
+			$this->logger->error('Migrating mail shares failed: ' . $e->getMessage(), ['app' => $this->appName, 'exception' => $e]);
 		}
 
 		$originalUrl = $data['RelayState'] ?? $data['OriginalUrl'];

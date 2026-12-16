@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace OCA\User_SAML\Collaboration\v2;
 
-use OC\Share20\Share;
+use OCP\Share\IShare;
 use OCP\Collaboration\Collaborators\ISearchPlugin;
 use OCP\Collaboration\Collaborators\ISearchResult;
 use OCP\Collaboration\Collaborators\SearchResultType;
@@ -123,13 +123,15 @@ class CollaboratorSearchPlugin implements ISearchPlugin
 		}
 
 		usort($users_found, function ($a, $b) {
-			return $a['match'] <=> $b['match'];
+			return $b['match'] <=> $a['match'];
 		});
 
 		$users_found = array_slice($users_found, $offset, $limit);
 
 		foreach ($users_found as $user) {
-			if (!$this->userBackend->userExists($user['ID'], true)) {
+			// creates the account from the local user file (sharees requests only);
+			// only offer it if the account exists afterwards, so shares can be created
+			if ($this->userBackend->userExists($user['ID'], true)) {
 				$entry = $this->addResultEntry($user['NAME'], $user['MAIL'], $user['ID']);
 				if (strtolower($user['NAME']) === $search_lower || strtolower($user['MAIL']) === $search_lower || strtolower($user['ID']) === $search_lower) {
 					$exact[] = $entry;
@@ -151,7 +153,7 @@ class CollaboratorSearchPlugin implements ISearchPlugin
 			'label' => $label,
 			'shareWithDescription' => $shareWithDescription,
 			'value' => [
-				'shareType' => Share::TYPE_USER,
+				'shareType' => IShare::TYPE_USER,
 				'shareWith' => $shareWith
 			],
 		];

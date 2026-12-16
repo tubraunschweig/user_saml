@@ -212,6 +212,15 @@ class UserBackend extends ABackend implements IApacheBackend, IUserBackend, IGet
 		}
 		$this->settings->cache->set($lockKey, true, 15);
 
+		try {
+			return $this->createLocalUserUnlocked($uid);
+		} finally {
+			$this->settings->cache->remove($lockKey);
+		}
+	}
+
+	private function createLocalUserUnlocked(string $uid): bool
+	{
 		if (isset($_SERVER['REQUEST_URI']) && $_SERVER['REQUEST_URI']) {
 			$createUser = false;
 			if (str_contains($_SERVER['REQUEST_URI'], '/ocs/v2.php/apps/files_sharing/api/v1/sharees') && in_array($_SERVER['REQUEST_METHOD'], ['POST', 'GET'])) {
@@ -251,7 +260,6 @@ class UserBackend extends ABackend implements IApacheBackend, IUserBackend, IGet
 			}
 		}
 
-		$this->settings->cache->remove($lockKey);
 		return true;
 	}
 

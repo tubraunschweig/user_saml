@@ -11,6 +11,7 @@ namespace OCA\User_SAML\Tests;
 
 use OCA\User_SAML\AuditLog\AuditLogger;
 use OCA\User_SAML\Db\ConfigurationsMapper;
+use OCA\User_SAML\LocalUsers;
 use OCA\User_SAML\SAMLSettings;
 use OCP\AppFramework\Services\IAppConfig;
 use OCP\ICache;
@@ -55,6 +56,7 @@ class SAMLSettingsTest extends TestCase {
 			$this->mapper,
 			$cacheFactory,
 			$this->logger,
+			$this->createMock(LocalUsers::class),
 			$this->createMock(AuditLogger::class),
 		);
 	}

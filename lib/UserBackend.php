@@ -82,8 +82,10 @@ class UserBackend extends ABackend implements IApacheBackend, IUserBackend, IGet
 	/**
 	 * Creates a user if it does not exist. In case home directory mapping
 	 * is enabled we also set up the user's home from $attributes.
+	 *
+	 * @return bool whether the user was created
 	 */
-	public function createUserIfNotExists(string $uid, array $attributes = []): void {
+	public function createUserIfNotExists(string $uid, array $attributes = []): bool {
 		if (!$this->userExistsInDatabase($uid)) {
 			$values = [
 				'uid' => $uid,
@@ -124,7 +126,9 @@ class UserBackend extends ABackend implements IApacheBackend, IUserBackend, IGet
 			$qb->executeStatement();
 
 			$this->initializeHomeDir($uid);
+			return true;
 		}
+		return false;
 	}
 
 	/**
@@ -338,8 +342,11 @@ class UserBackend extends ABackend implements IApacheBackend, IUserBackend, IGet
 		$slo = $settings['idp-singleLogoutService.url'] ?? '';
 
 		// Without the normal login form, /login redirects straight back into SAML,
-		// so a local logout would be pointless.
-		if ($slo === '' && !$this->appConfig->getAppValueBool('general-nextcloud_login_form')) {
+		// so a local logout would be pointless. In environment-variable mode the
+		// external proxy owns the session and the local logout is still needed.
+		if ($slo === ''
+			&& $this->appConfig->getAppValueString('type') === 'saml'
+			&& !$this->appConfig->getAppValueBool('general-nextcloud_login_form')) {
 			return '';
 		}
 
